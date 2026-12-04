@@ -46,6 +46,10 @@ Your curated files are **read-only**: Spellbook parses them but never rewrites, 
 - **Prune unused words**: `Prune unused dictionary words` shows a confirmation modal listing what would go, then deletes prunable words from the dictionary and from `random.md`. Curated files are never touched; the audit note records the pruned words so you can paste them back to undo.
 - **Status summary** in the settings tab: plugin/Obsidian/Electron/OS versions, word counts, next scheduled sync, and last error, all copy-pasteable for bug reports.
 
+Right-clicking a misspelled word shows one action that covers both sides — the vault word file *and* the local dictionary:
+
+![Editor right-click menu with Add "apujat" to dictionary](images/add-word-menu.png)
+
 All features use Obsidian's plugin APIs plus Electron's spell checker APIs, so they behave the same on Linux, macOS, and Windows.
 
 After an audit and a prune, the report note records exactly what was removed and how to undo it:
