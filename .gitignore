@@ -1,30 +1,15 @@
-# LLM/Assist
-##
-problem.md
-
-# Misc dev/test
-##
-test-vault/**
-
 # npm
 node_modules
 
-# Don't include the compiled main.js file in the repo.
-# They should be uploaded to GitHub releases instead.
+# Compiled output is shipped via GitHub releases, not committed.
 main.js
-
-# Exclude sourcemaps
 *.map
 
 # obsidian
 data.json
 
-# Exclude macOS Finder (System Explorer) View States
+# Local test vault
+test-vault/**
+
+# Misc
 .DS_Store
-
-# Reference materials
-.ref/
-
-# Personal sync scripts (not relevant for template users)
-scripts/sync-agents.ps1
-scripts/sync-agents.sh

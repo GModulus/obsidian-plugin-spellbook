@@ -1,9 +1,9 @@
 {
-	"author": "Karl",
-	"description": "Synchronize custom dictionary words with a note in your vault.",
-	"id": "dictionary-sync",
+	"author": "GModulus",
+	"description": "Keep your spell check dictionary in sync with a note in your vault. Add words from the editor, audit unused words, and sync automatically.",
+	"id": "spellbook",
 	"isDesktopOnly": true,
 	"minAppVersion": "1.11.0",
-	"name": "Dictionary Sync",
-	"version": "0.3.6"
+	"name": "Spellbook",
+	"version": "1.0.0"
 }
