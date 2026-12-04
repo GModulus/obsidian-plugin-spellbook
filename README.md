@@ -41,14 +41,14 @@ Your curated files are **read-only**: Spellbook parses them but never rewrites, 
 ## Features
 
 - **Sync on demand** via the command palette (`Sync dictionary now`), the settings tab, on vault open, or on an interval.
-- **Add selection to dictionary**: right-click a word (or any selection) in the editor, or run `Add selection or word under cursor to dictionary`, and Spellbook adds it to the spell check dictionary *and* appends it to `random.md` in one step — deduplicated case-insensitively against every file in the folder.
+- **Add selection to dictionary**: right-click a word (or any selection) in the editor, or run `Add selection or word under cursor to Spellbook and dictionary`, and Spellbook adds it to the spell check dictionary *and* appends it to `random.md` in one step — deduplicated case-insensitively against every file in the folder.
 - **Unused-word audit**: `Audit unused dictionary words` scans every note in the vault and writes `audit.md` listing dictionary words that appear nowhere outside the spellbook folder. The report splits them into **prunable** words and **protected** words (kept because you deliberately put them in a curated file).
 - **Prune unused words**: `Prune unused dictionary words` shows a confirmation modal listing what would go, then deletes prunable words from the dictionary and from `random.md`. Curated files are never touched; the audit note records the pruned words so you can paste them back to undo.
 - **Status summary** in the settings tab: plugin/Obsidian/Electron/OS versions, word counts, next scheduled sync, and last error, all copy-pasteable for bug reports.
 
 Right-clicking a misspelled word shows one action that covers both sides — the vault word file *and* the local dictionary:
 
-![Editor right-click menu with Add "apujat" to dictionary](images/add-word-menu.png)
+![Editor right-click menu with Add "apujat" to Spellbook and dictionary](images/add-word-menu.png)
 
 All features use Obsidian's plugin APIs plus Electron's spell checker APIs, so they behave the same on Linux, macOS, and Windows.
 

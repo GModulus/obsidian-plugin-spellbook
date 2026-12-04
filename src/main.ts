@@ -78,7 +78,7 @@ export default class SpellbookPlugin extends Plugin {
 
 		this.addCommand({
 			id: "add-selection",
-			name: "Add selection or word under cursor to dictionary",
+			name: "Add selection or word under cursor to Spellbook and dictionary",
 			editorCallback: (editor: Editor) => {
 				void this.addWordFromCandidate(this.getCandidateFromEditor(editor));
 			},
@@ -107,7 +107,7 @@ export default class SpellbookPlugin extends Plugin {
 			}
 			menu.addItem((item) => {
 				item
-					.setTitle(`Add "${candidate}" to dictionary`)
+					.setTitle(`Add "${candidate}" to Spellbook and dictionary`)
 					.setIcon("spell-check")
 					.onClick(() => {
 						void this.addWordFromCandidate(candidate);
@@ -556,10 +556,10 @@ export default class SpellbookPlugin extends Plugin {
 
 		if (addedToRandomFile || addedToDictionary) {
 			const places = [
-				addedToRandomFile ? RANDOM_FILE_NAME : null,
-				addedToDictionary ? "dictionary" : null,
+				addedToRandomFile ? "random.md" : null,
+				addedToDictionary ? "the dictionary" : null,
 			].filter((place): place is string => place !== null);
-			new Notice(`Spellbook: added "${candidate}" to the ${places.join(" and ")}.`);
+			new Notice(`Spellbook: added "${candidate}" to ${places.join(" and ")}.`);
 		} else {
 			new Notice(`Spellbook: "${candidate}" is already in the dictionary.`);
 		}
