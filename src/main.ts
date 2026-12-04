@@ -5,8 +5,7 @@ import { DEFAULT_SETTINGS, SpellbookSettings, SpellbookSettingTab, SyncBehavior 
 import { buildAuthoritativeNoteContent, extractLineWordsFromNote } from "./utils/dictionary";
 import { resolveDictionaryPath, resolveUserDataPath } from "./utils/dictionary-path";
 
-type SyncTrigger = "manual" | "command" | "vault-open" | "interval" | "note-change";
-const NOTE_CHANGE_SYNC_DEBOUNCE_MS = 1500;
+type SyncTrigger = "manual" | "command" | "vault-open" | "interval";
 const DEFAULT_AUDIT_REPORT_PATH = "Spellbook Audit.md";
 export type SyncDirection = "bidirectional" | "authoritative-to-local" | "local-to-authoritative" | "authoritative-add-only";
 
@@ -36,7 +35,6 @@ export default class SpellbookPlugin extends Plugin {
 	settings: SpellbookSettings;
 	private syncInProgress = false;
 	private syncIntervalId: number | null = null;
-	private noteChangeTimerId: number | null = null;
 	private settingsTab: SpellbookSettingTab | null = null;
 	private nextSyncAt: number | null = null;
 	readonly buildInfo = {
@@ -97,30 +95,6 @@ export default class SpellbookPlugin extends Plugin {
 					});
 			});
 		}));
-
-		this.registerEvent(this.app.vault.on("modify", (file) => {
-			if (!this.settings.syncOnNoteChange || this.syncInProgress || !(file instanceof TFile)) {
-				return;
-			}
-			const sourcePath = normalizePath(this.settings.authoritativeNotePath.trim());
-			if (!sourcePath || file.path !== sourcePath) {
-				return;
-			}
-			if (this.noteChangeTimerId !== null) {
-				window.clearTimeout(this.noteChangeTimerId);
-			}
-			this.noteChangeTimerId = window.setTimeout(() => {
-				this.noteChangeTimerId = null;
-				void this.syncNow("note-change", this.getDefaultDirection());
-			}, NOTE_CHANGE_SYNC_DEBOUNCE_MS);
-		}));
-
-		this.register(() => {
-			if (this.noteChangeTimerId !== null) {
-				window.clearTimeout(this.noteChangeTimerId);
-				this.noteChangeTimerId = null;
-			}
-		});
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.settings.syncOnOpen) {

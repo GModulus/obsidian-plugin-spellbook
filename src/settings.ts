@@ -8,7 +8,6 @@ export interface SpellbookSettings {
 	authoritativeNotePath: string;
 	syncBehavior: SyncBehavior;
 	syncOnOpen: boolean;
-	syncOnNoteChange: boolean;
 	syncIntervalMinutes: number;
 	auditReportPath: string;
 	lastSyncTime: string | null;
@@ -27,7 +26,6 @@ export const DEFAULT_SETTINGS: SpellbookSettings = {
 	authoritativeNotePath: "",
 	syncBehavior: "bidirectional",
 	syncOnOpen: false,
-	syncOnNoteChange: false,
 	syncIntervalMinutes: 0,
 	auditReportPath: "Spellbook Audit.md",
 	lastSyncTime: null,
@@ -123,19 +121,6 @@ export class SpellbookSettingTab extends PluginSettingTab {
 						.setValue(this.plugin.settings.syncOnOpen)
 						.onChange(async (value) => {
 							await this.plugin.updateSyncOnOpen(value);
-						});
-				});
-		});
-
-		syncGroup.addSetting((setting) => {
-			setting
-				.setName("On note change")
-				.setDesc("Run a sync shortly after the source note is modified. Avoids the need for interval polling.")
-				.addToggle((toggle) => {
-					toggle
-						.setValue(this.plugin.settings.syncOnNoteChange)
-						.onChange(async (value) => {
-							await this.plugin.updateSettings({ syncOnNoteChange: value });
 						});
 				});
 		});
@@ -275,7 +260,7 @@ export class SpellbookSettingTab extends PluginSettingTab {
 			`Node: ${env.nodeVersion}`,
 			`Current status: ${status.lastSyncStatus}`,
 			`Sync behavior: ${status.syncBehavior}`,
-			`Sync trigger: on-open ${status.syncOnOpen ? "enabled" : "disabled"}, on-note-change ${status.syncOnNoteChange ? "enabled" : "disabled"}, interval ${status.syncIntervalMinutes} min`,
+			`Sync trigger: on-open ${status.syncOnOpen ? "enabled" : "disabled"}, interval ${status.syncIntervalMinutes} min`,
 			`Last sync time: ${status.lastSyncTime ?? "Never"}`,
 			`Time until next sync: ${formatNextSync(this.plugin.getNextSyncAt())}`,
 			`Last error: ${status.lastSyncError ?? "None"}`,
