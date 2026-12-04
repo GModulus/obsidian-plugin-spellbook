@@ -1,15 +1,14 @@
-import { App, Notice, PluginSettingTab, Setting, SuggestModal, TFile, normalizePath } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, SuggestModal, TFolder, normalizePath } from "obsidian";
 import SpellbookPlugin, { SyncDirection } from "./main";
 import { createSettingsGroup } from "./utils/settings-compat";
 
 export type SyncBehavior = "bidirectional" | "authoritative-add-only";
 
 export interface SpellbookSettings {
-	authoritativeNotePath: string;
+	spellbookFolder: string;
 	syncBehavior: SyncBehavior;
 	syncOnOpen: boolean;
 	syncIntervalMinutes: number;
-	auditReportPath: string;
 	lastSyncTime: string | null;
 	lastSyncStatus: "idle" | "syncing" | "error";
 	lastSyncError: string | null;
@@ -23,11 +22,10 @@ export interface SpellbookSettings {
 }
 
 export const DEFAULT_SETTINGS: SpellbookSettings = {
-	authoritativeNotePath: "",
+	spellbookFolder: "spellbook",
 	syncBehavior: "bidirectional",
 	syncOnOpen: false,
 	syncIntervalMinutes: 0,
-	auditReportPath: "Spellbook Audit.md",
 	lastSyncTime: null,
 	lastSyncStatus: "idle",
 	lastSyncError: null,
@@ -62,37 +60,51 @@ export class SpellbookSettingTab extends PluginSettingTab {
 		this.statusArea = null;
 		this.intervalDescEl = null;
 
-		const sourceGroup = createSettingsGroup(containerEl, "Authoritative source", this.plugin.manifest.id);
+		const sourceGroup = createSettingsGroup(containerEl, "Spellbook folder", this.plugin.manifest.id);
 		sourceGroup.addSetting((setting) => {
 			setting
-				.setName("Source note")
-				.setDesc("Vault note containing the authoritative word list.")
+				.setName("Word list folder")
+				.setDesc("Vault folder holding your word list files. Every .md file inside feeds the spell check dictionary; only random.md (append-only) and audit.md are ever written by the plugin.")
 				.addText((text) => {
 					text
-						.setPlaceholder("path/to/note.md")
-						.setValue(this.plugin.settings.authoritativeNotePath)
+						.setPlaceholder("spellbook")
+						.setValue(this.plugin.settings.spellbookFolder)
 						.onChange(async (value) => {
 							const normalized = normalizePath(value.trim());
-							await this.plugin.updateSettings({ authoritativeNotePath: normalized });
+							await this.plugin.updateSettings({ spellbookFolder: normalized });
 						});
 				})
 				.addButton((button) => {
 					button.setButtonText("Browse").onClick(() => {
-						new NoteSuggestModal(this.app, (file) => {
-							void this.plugin.updateSettings({ authoritativeNotePath: file.path });
+						new FolderSuggestModal(this.app, (folder) => {
+							void this.plugin.updateSettings({ spellbookFolder: folder.path });
 						}).open();
+					});
+				})
+				.addButton((button) => {
+					button.setButtonText("Create").setTooltip("Create the folder with a random.md starter file").onClick(() => {
+						void this.plugin.createWordFolder();
 					});
 				});
 		});
 
+		const folderExists = this.plugin.getSpellbookFolder() !== null;
+		if (!folderExists) {
+			sourceGroup.addSetting((setting) => {
+				setting
+					.setName("Folder missing")
+					.setDesc(`"${this.plugin.getSpellbookFolderPath()}" does not exist in this vault yet. Create it or point the setting at an existing folder of word lists.`);
+			});
+		}
+
 		sourceGroup.addSetting((setting) => {
 			setting
 				.setName("Sync behavior")
-				.setDesc("Choose how automatic syncs reconcile words.")
+				.setDesc("Choose how automatic syncs reconcile words. Bi-directional also captures dictionary-only words into random.md.")
 				.addDropdown((dropdown) => {
 					dropdown
 						.addOption("bidirectional", "Bi-directional merge (default)")
-						.addOption("authoritative-add-only", "Authoritative → local (add-only)")
+						.addOption("authoritative-add-only", "Folder → dictionary (add-only)")
 						.setValue(this.plugin.settings.syncBehavior)
 						.onChange(async (value) => {
 							await this.plugin.updateSyncBehavior(value as SyncBehavior);
@@ -141,11 +153,11 @@ export class SpellbookSettingTab extends PluginSettingTab {
 			this.intervalDescEl = setting.descEl;
 		});
 
-		const destructiveGroup = createSettingsGroup(containerEl, "One-way sync (destructive)", this.plugin.manifest.id);
-		destructiveGroup.addSetting((setting) => {
+		const oneWayGroup = createSettingsGroup(containerEl, "One-way actions", this.plugin.manifest.id);
+		oneWayGroup.addSetting((setting) => {
 			setting
-				.setName("Warning")
-				.setDesc("These actions overwrite one side and may remove words. Use with care.");
+				.setName("Careful with the first one")
+				.setDesc("Overwriting the dictionary removes words the folder does not contain. Capturing into random.md never removes anything.");
 		});
 
 		const addOneWayButton = (setting: Setting, label: string, direction: SyncDirection, desc: string) => {
@@ -159,45 +171,42 @@ export class SpellbookSettingTab extends PluginSettingTab {
 				});
 		};
 
-		destructiveGroup.addSetting((setting) => {
+		oneWayGroup.addSetting((setting) => {
 			addOneWayButton(
 				setting,
-				"Sync to local from authoritative",
+				"Overwrite dictionary from folder",
 				"authoritative-to-local",
-				"Authoritative note overwrites the host dictionary. Empty authoritative list means local dictionary is cleared."
+				`The dictionary becomes exactly the words in the folder; words the folder lacks are removed from the dictionary. An empty folder clears the dictionary.`
 			);
 		});
 
-		destructiveGroup.addSetting((setting) => {
+		oneWayGroup.addSetting((setting) => {
 			addOneWayButton(
 				setting,
-				"Sync to authoritative from local",
+				"Capture dictionary words into random.md",
 				"local-to-authoritative",
-				"Host dictionary overwrites the authoritative note. Existing note content is replaced."
+				`Appends words that exist only in the spell check dictionary to random.md. Nothing is removed or reordered.`
 			);
 		});
 
 		const auditGroup = createSettingsGroup(containerEl, "Unused-word audit", this.plugin.manifest.id);
 		auditGroup.addSetting((setting) => {
 			setting
-				.setName("Report note")
-				.setDesc("Vault note where the audit report is written.")
-				.addText((text) => {
-					text
-						.setPlaceholder("Spellbook Audit.md")
-						.setValue(this.plugin.settings.auditReportPath)
-						.onChange(async (value) => {
-							await this.plugin.updateSettings({ auditReportPath: normalizePath(value.trim()) });
-						});
+				.setName("Audit unused words")
+				.setDesc(`Scan the vault and write ${this.plugin.getFolderPath("audit.md")}: dictionary words that appear in no note outside the spellbook folder, split into prunable and protected-by-curated-files.`)
+				.addButton((button) => {
+					button.setButtonText("Run audit").onClick(() => {
+						void this.plugin.runUnusedWordAudit();
+					});
 				});
 		});
 		auditGroup.addSetting((setting) => {
 			setting
-				.setName("Audit unused words")
-				.setDesc("Scan the vault and list dictionary words that appear nowhere else. The source note and the report itself are excluded.")
+				.setName("Prune unused words")
+				.setDesc(`Remove prunable unused words from the spell check dictionary and from random.md. A confirmation dialog lists the words first; curated files are never touched.`)
 				.addButton((button) => {
-					button.setButtonText("Run audit").onClick(() => {
-						void this.plugin.runUnusedWordAudit();
+					button.setButtonText("Prune...").onClick(() => {
+						void this.plugin.pruneUnusedWords();
 					});
 				});
 		});
@@ -259,13 +268,14 @@ export class SpellbookSettingTab extends PluginSettingTab {
 			`Chrome: ${env.chromeVersion}`,
 			`Node: ${env.nodeVersion}`,
 			`Current status: ${status.lastSyncStatus}`,
+			`Spellbook folder: ${this.plugin.getSpellbookFolderPath()}`,
 			`Sync behavior: ${status.syncBehavior}`,
 			`Sync trigger: on-open ${status.syncOnOpen ? "enabled" : "disabled"}, interval ${status.syncIntervalMinutes} min`,
 			`Last sync time: ${status.lastSyncTime ?? "Never"}`,
 			`Time until next sync: ${formatNextSync(this.plugin.getNextSyncAt())}`,
 			`Last error: ${status.lastSyncError ?? "None"}`,
 			`Host dictionary word count: ${status.hostDictionaryError ?? `${status.lastHostWordCount} word(s)`}`,
-			`Authoritative word count: ${status.lastSourceWordCount} word(s)`,
+			`Spellbook folder word count: ${status.lastSourceWordCount} word(s)`,
 			`Last sync added: ${status.lastAddedWordCount} word(s)`,
 			`Host dictionary file path: ${status.dictionaryPath ?? (status.dictionaryPathError ?? "Unavailable")}`,
 		];
@@ -324,27 +334,28 @@ function formatNextSync(nextSyncAt: number | null): string {
 	return `${hours}h ${remainderMinutes}m`;
 }
 
-class NoteSuggestModal extends SuggestModal<TFile> {
-	private readonly onSelect: (file: TFile) => void;
+class FolderSuggestModal extends SuggestModal<TFolder> {
+	private readonly onSelect: (folder: TFolder) => void;
 
-	constructor(app: App, onSelect: (file: TFile) => void) {
+	constructor(app: App, onSelect: (folder: TFolder) => void) {
 		super(app);
 		this.onSelect = onSelect;
-		this.setPlaceholder("Select a note");
+		this.setPlaceholder("Select a folder");
 	}
 
-	getSuggestions(query: string): TFile[] {
+	getSuggestions(query: string): TFolder[] {
 		const lower = query.toLowerCase();
 		return this.app.vault
-			.getMarkdownFiles()
-			.filter((file) => file.path.toLowerCase().includes(lower));
+			.getAllLoadedFiles()
+			.filter((file): file is TFolder => file instanceof TFolder && file.path !== "/")
+			.filter((folder) => folder.path.toLowerCase().includes(lower));
 	}
 
-	renderSuggestion(file: TFile, el: HTMLElement): void {
-		el.createDiv({ text: file.path });
+	renderSuggestion(folder: TFolder, el: HTMLElement): void {
+		el.createDiv({ text: folder.path });
 	}
 
-	onChooseSuggestion(file: TFile): void {
-		this.onSelect(file);
+	onChooseSuggestion(folder: TFolder): void {
+		this.onSelect(folder);
 	}
 }

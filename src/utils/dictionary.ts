@@ -1,32 +1,31 @@
-export function splitFrontmatter(content: string): { frontmatter: string | null; body: string } {
-	if (!content.startsWith("---")) {
-		return { frontmatter: null, body: content };
-	}
-
-	const endIndex = content.indexOf("\n---", 3);
-	if (endIndex === -1) {
-		return { frontmatter: null, body: content };
-	}
-
-	const frontmatterEnd = endIndex + 4;
-	const frontmatter = content.slice(0, frontmatterEnd);
-	let body = content.slice(frontmatterEnd);
-	if (body.startsWith("\n")) {
-		body = body.slice(1);
-	}
-
-	return { frontmatter, body };
+interface WordLine {
+	index: number;
+	word: string;
 }
 
-export function extractLineWordsFromNote(content: string): string[] {
-	const { body } = splitFrontmatter(content);
-	const lines = body.split(/\r?\n/);
-	const words: string[] = [];
+// Shared parser: walks the file line by line (with original indices so
+// removals can edit files in place) and yields the word each line defines.
+// Ignored: frontmatter, ``` code fences, HTML comments, Obsidian %% comments
+// (single-line and multi-line), markdown prefixes, and any text after the
+// first whitespace.
+function iterateWordLines(content: string): WordLine[] {
+	const lines = content.split(/\r?\n/);
+	const results: WordLine[] = [];
 	let inCodeBlock = false;
 	let inCommentBlock = false;
 
-	for (const rawLine of lines) {
-		let line = rawLine.trim();
+	let start = 0;
+	if (lines[0]?.trim() === "---") {
+		for (let i = 1; i < lines.length; i += 1) {
+			if (lines[i]?.trim() === "---") {
+				start = i + 1;
+				break;
+			}
+		}
+	}
+
+	for (let index = start; index < lines.length; index += 1) {
+		let line = (lines[index] ?? "").trim();
 		if (!line) {
 			continue;
 		}
@@ -76,21 +75,42 @@ export function extractLineWordsFromNote(content: string): string[] {
 			.split(/\s+/)[0];
 
 		if (candidate) {
-			words.push(candidate);
+			results.push({ index, word: candidate });
 		}
 	}
 
-	return words;
+	return results;
 }
 
-export function buildAuthoritativeNoteContent(words: string[], originalContent: string): string {
-	const { frontmatter } = splitFrontmatter(originalContent);
-	const cleaned = words.map((word) => word.trim()).filter((word) => word.length > 0);
-	const body = cleaned.join("\n");
-	const suffix = body.length > 0 ? "\n" : "";
-	if (!frontmatter) {
-		return `${body}${suffix}`;
-	}
+export function extractLineWordsFromNote(content: string): string[] {
+	return iterateWordLines(content).map((entry) => entry.word);
+}
 
-	return `${frontmatter}\n${body}${suffix}`;
+// Drops only the lines whose parsed word (case-insensitively) is in the set;
+// comments, frontmatter, and every other line survive untouched.
+export function removeWordLines(content: string, loweredWords: ReadonlySet<string>): string {
+	const doomed = new Set(
+		iterateWordLines(content)
+			.filter((entry) => loweredWords.has(entry.word.toLowerCase()))
+			.map((entry) => entry.index)
+	);
+	if (doomed.size === 0) {
+		return content;
+	}
+	return content
+		.split(/\r?\n/)
+		.filter((_, index) => !doomed.has(index))
+		.join("\n");
+}
+
+export function appendWords(content: string, newWords: string[]): string {
+	const cleaned = newWords.map((word) => word.trim()).filter((word) => word.length > 0);
+	if (cleaned.length === 0) {
+		return content;
+	}
+	const block = `${cleaned.join("\n")}\n`;
+	if (!content) {
+		return block;
+	}
+	return content.endsWith("\n") ? `${content}${block}` : `${content}\n${block}`;
 }

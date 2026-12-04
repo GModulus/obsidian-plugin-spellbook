@@ -14,3 +14,10 @@ If your plugin does not need CSS, delete this file.
 	font-family: var(--font-monospace);
 	font-size: var(--font-ui-small);
 }
+
+.spellbook-modal-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--size-4-2);
+	margin-top: var(--size-4-4);
+}

@@ -1,12 +1,15 @@
-import { Editor, MarkdownView, Menu, Notice, Plugin, TFile, normalizePath } from "obsidian";
+import { Editor, Menu, Modal, Notice, Plugin, TFile, TFolder, normalizePath } from "obsidian";
 import * as electron from "electron";
 import * as os from "os";
 import { DEFAULT_SETTINGS, SpellbookSettings, SpellbookSettingTab, SyncBehavior } from "./settings";
-import { buildAuthoritativeNoteContent, extractLineWordsFromNote } from "./utils/dictionary";
+import { appendWords, extractLineWordsFromNote, removeWordLines } from "./utils/dictionary";
 import { resolveDictionaryPath, resolveUserDataPath } from "./utils/dictionary-path";
 
 type SyncTrigger = "manual" | "command" | "vault-open" | "interval";
-const DEFAULT_AUDIT_REPORT_PATH = "Spellbook Audit.md";
+export const DEFAULT_SPELLBOOK_FOLDER = "spellbook";
+const RANDOM_FILE_NAME = "random.md";
+const AUDIT_FILE_NAME = "audit.md";
+const RANDOM_FILE_HEADER = "%% Managed by Spellbook: newly added words are appended here. Move them into curated word files whenever you like; everything in this folder feeds the dictionary. %%\n";
 export type SyncDirection = "bidirectional" | "authoritative-to-local" | "local-to-authoritative" | "authoritative-add-only";
 
 declare const __PLUGIN_VERSION__: string;
@@ -17,7 +20,7 @@ type SpellCheckerSession = {
 	listWordsFromSpellCheckerDictionary?: (...args: unknown[]) => Promise<string[]>;
 	addWordToSpellCheckerDictionary?: (word: string) => boolean;
 	removeWordFromSpellCheckerDictionary?: (word: string) => boolean;
-};
+}
 
 type ElectronCompat = typeof import("electron") & {
 	remote?: {
@@ -31,12 +34,20 @@ type ElectronCompat = typeof import("electron") & {
 	};
 };
 
+export interface AuditReport {
+	checkedCount: number;
+	unused: string[];
+	prunable: string[];
+	protected: string[];
+}
+
 export default class SpellbookPlugin extends Plugin {
 	settings: SpellbookSettings;
 	private syncInProgress = false;
 	private syncIntervalId: number | null = null;
 	private settingsTab: SpellbookSettingTab | null = null;
 	private nextSyncAt: number | null = null;
+	private legacyNotePath = "";
 	readonly buildInfo = {
 		version: typeof __PLUGIN_VERSION__ !== "undefined" ? __PLUGIN_VERSION__ : "unknown",
 		gitHash: typeof __GIT_HASH__ !== "undefined" ? __GIT_HASH__ : "unknown",
@@ -81,6 +92,14 @@ export default class SpellbookPlugin extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: "prune-unused-words",
+			name: "Prune unused dictionary words (removes from dictionary and random.md)",
+			callback: () => {
+				void this.pruneUnusedWords();
+			},
+		});
+
 		this.registerEvent(this.app.workspace.on("editor-menu", (menu: Menu, editor: Editor) => {
 			const candidate = this.getCandidateFromEditor(editor);
 			if (!candidate) {
@@ -97,6 +116,9 @@ export default class SpellbookPlugin extends Plugin {
 		}));
 
 		this.app.workspace.onLayoutReady(() => {
+			if (this.legacyNotePath) {
+				new Notice(`Spellbook now syncs every word file in its folder (${this.getSpellbookFolderPath()}/) — move your old source note in there if you have not already.`);
+			}
 			if (this.settings.syncOnOpen) {
 				void this.syncNow("vault-open", this.getDefaultDirection());
 			}
@@ -115,8 +137,16 @@ export default class SpellbookPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		const stored = await this.loadData() as Partial<SpellbookSettings>;
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, stored);
+		const stored = await this.loadData() as Partial<SpellbookSettings> & {
+			authoritativeNotePath?: unknown;
+			auditReportPath?: unknown;
+		} | null;
+		this.legacyNotePath = typeof stored?.authoritativeNotePath === "string"
+			? stored.authoritativeNotePath.trim()
+			: "";
+		// Retire settings that the folder model replaced.
+		const { authoritativeNotePath, auditReportPath, ...persisted } = stored ?? {};
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, persisted);
 	}
 
 	async saveSettings() {
@@ -184,16 +214,10 @@ export default class SpellbookPlugin extends Plugin {
 		});
 
 		try {
-			const sourceFile = this.getSourceFile();
-			if (sourceFile) {
-				const content = await this.app.vault.read(sourceFile);
-				const sourceWords = extractLineWordsFromNote(content);
-				await this.updateSettings({ lastSourceWordCount: sourceWords.length });
-			} else {
-				await this.updateSettings({ lastSourceWordCount: 0 });
-			}
+			const { words } = await this.collectFolderWords();
+			await this.updateSettings({ lastSourceWordCount: words.length });
 		} catch (error) {
-			console.error("[spellbook] Failed to read source note", error);
+			console.error("[spellbook] Failed to read spellbook folder", error);
 			await this.updateSettings({ lastSourceWordCount: 0 });
 		}
 
@@ -226,24 +250,26 @@ export default class SpellbookPlugin extends Plugin {
 		});
 
 		try {
-			const { sourceWords, hostWords, addedCount, removedCount, warning } = await this.performSync(direction);
+			const { sourceWords, hostWords, addedCount, removedCount, capturedCount, warning } = await this.performSync(direction);
 			await this.updateSettings({
 				lastSyncTime: new Date().toISOString(),
 				lastSyncStatus: "idle",
 				lastSyncError: null,
 				lastSourceWordCount: sourceWords.length,
-				lastHostWordCount: hostWords.length + addedCount,
+				lastHostWordCount: hostWords.length + addedCount - removedCount,
 				lastAddedWordCount: addedCount,
 				hostDictionaryError: null,
 			});
 
 			if (trigger === "manual" || trigger === "command") {
-				const parts = [`Added ${addedCount} word${addedCount === 1 ? "" : "s"}`];
+				const parts = [`added ${addedCount} to the dictionary`];
 				if (removedCount > 0) {
-					parts.push(`removed ${removedCount}`);
+					parts.push(`removed ${removedCount} from the dictionary`);
 				}
-				const notice = `Dictionary sync complete (${direction}). ${parts.join(", ")}.`;
-				new Notice(notice);
+				if (capturedCount > 0) {
+					parts.push(`captured ${capturedCount} into ${RANDOM_FILE_NAME}`);
+				}
+				new Notice(`Spellbook sync complete (${direction}): ${parts.join(", ")}.`);
 				if (warning) {
 					new Notice(warning);
 				}
@@ -321,13 +347,12 @@ export default class SpellbookPlugin extends Plugin {
 	}
 
 	private async performSync(direction: SyncDirection) {
-		const sourceFile = this.getSourceFile();
-		if (!sourceFile) {
-			throw new Error("Authoritative source note is not set or could not be found.");
+		const folderPath = this.getSpellbookFolderPath();
+		if (!this.getSpellbookFolder()) {
+			throw new Error(`Spellbook folder "${folderPath}" does not exist. Create it in settings.`);
 		}
 
-		const content = await this.app.vault.read(sourceFile);
-		const sourceWords = extractLineWordsFromNote(content);
+		const { words: sourceWords } = await this.collectFolderWords();
 		const session = this.getSpellCheckerSession();
 		const listFunction = session?.listWordsInSpellCheckerDictionary ?? session?.listWordsFromSpellCheckerDictionary;
 		const addFunction = session?.addWordToSpellCheckerDictionary;
@@ -339,40 +364,13 @@ export default class SpellbookPlugin extends Plugin {
 		const hostWords = await this.listHostDictionaryWords(session, listFunction);
 		const hostSet = new Set(hostWords.map((word) => word.trim()));
 		const sourceSet = new Set(sourceWords.map((word) => word.trim()));
-		const mergeUnique = (words: string[]) => {
-			const map = new Map<string, string>();
-			for (const word of words) {
-				const trimmed = word.trim();
-				if (!trimmed) {
-					continue;
-				}
-				if (!map.has(trimmed)) {
-					map.set(trimmed, trimmed);
-				}
-			}
-			return Array.from(map.values());
-		};
+		const sourceLower = new Set(sourceWords.map((word) => word.trim().toLowerCase()));
 
-		let desiredSourceWords = sourceWords;
-		let desiredHostWords = hostWords;
-		let warning: string | null = null;
-
-		if (direction === "bidirectional") {
-			const merged = mergeUnique([...sourceWords, ...hostWords]);
-			desiredSourceWords = merged.sort((a, b) => a.localeCompare(b));
-			desiredHostWords = desiredSourceWords;
-		} else if (direction === "authoritative-to-local") {
-			desiredSourceWords = mergeUnique(sourceWords).sort((a, b) => a.localeCompare(b));
-			desiredHostWords = desiredSourceWords;
-		} else if (direction === "authoritative-add-only") {
-			desiredSourceWords = mergeUnique(sourceWords).sort((a, b) => a.localeCompare(b));
-			desiredHostWords = desiredSourceWords;
-		} else {
-			desiredSourceWords = mergeUnique(hostWords).sort((a, b) => a.localeCompare(b));
-			desiredHostWords = hostWords;
-		}
-
-		const wordsToAdd = desiredHostWords.filter((word) => !hostSet.has(word.trim()));
+		// Folder files are the source of truth and are never rewritten.
+		// Dictionary-only words are captured into random.md (append-only).
+		const wordsToAdd = direction === "local-to-authoritative"
+			? []
+			: sourceWords.filter((word) => !hostSet.has(word.trim()));
 
 		let addedCount = 0;
 		for (const word of wordsToAdd) {
@@ -387,6 +385,7 @@ export default class SpellbookPlugin extends Plugin {
 		}
 
 		let removedCount = 0;
+		let warning: string | null = null;
 		if (direction === "authoritative-to-local") {
 			const extras = hostWords.filter((word) => !sourceSet.has(word.trim()));
 			if (extras.length > 0) {
@@ -407,35 +406,107 @@ export default class SpellbookPlugin extends Plugin {
 			}
 		}
 
+		let capturedCount = 0;
 		if (direction === "bidirectional" || direction === "local-to-authoritative") {
-			const updatedContent = buildAuthoritativeNoteContent(desiredSourceWords, content);
-			if (updatedContent !== content) {
-				const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (activeView?.file?.path === sourceFile.path) {
-					activeView.editor.setValue(updatedContent);
-				} else {
-					await this.app.vault.process(sourceFile, () => updatedContent);
+			const seen = new Set<string>();
+			const capture: string[] = [];
+			for (const word of hostWords) {
+				const trimmed = word.trim();
+				const lower = trimmed.toLowerCase();
+				if (!trimmed || sourceLower.has(lower) || seen.has(lower)) {
+					continue;
 				}
+				seen.add(lower);
+				capture.push(trimmed);
 			}
+			capturedCount = await this.appendWordsToRandomFile(capture);
 		}
 
 		return {
-			sourceWords: desiredSourceWords,
+			sourceWords,
 			hostWords,
 			addedCount,
 			removedCount,
+			capturedCount,
 			warning,
 		};
 	}
 
-	private getSourceFile(): TFile | null {
-		const path = normalizePath(this.settings.authoritativeNotePath.trim());
-		if (!path) {
-			return null;
+	getSpellbookFolderPath(): string {
+		const configured = this.settings.spellbookFolder?.trim();
+		return normalizePath(configured || DEFAULT_SPELLBOOK_FOLDER);
+	}
+
+	getFolderPath(fileName: string): string {
+		const folder = this.getSpellbookFolderPath();
+		return folder ? `${folder}/${fileName}` : fileName;
+	}
+
+	getSpellbookFolder(): TFolder | null {
+		const file = this.app.vault.getAbstractFileByPath(this.getSpellbookFolderPath());
+		return file instanceof TFolder ? file : null;
+	}
+
+	// Every .md file in the spellbook folder except the generated audit.md.
+	getWordFiles(): TFile[] {
+		const folderPath = this.getSpellbookFolderPath();
+		const auditPath = this.getFolderPath(AUDIT_FILE_NAME).toLowerCase();
+		return this.app.vault.getMarkdownFiles().filter((file) =>
+			(file.path === folderPath || file.path.startsWith(`${folderPath}/`))
+			&& file.path.toLowerCase() !== auditPath
+		);
+	}
+
+	private async collectFolderWords() {
+		const randomPath = this.getFolderPath(RANDOM_FILE_NAME).toLowerCase();
+		const words: string[] = [];
+		const curatedLower = new Set<string>();
+		for (const file of this.getWordFiles()) {
+			const text = await this.app.vault.cachedRead(file);
+			const fileWords = extractLineWordsFromNote(text);
+			words.push(...fileWords);
+			if (file.path.toLowerCase() !== randomPath) {
+				for (const word of fileWords) {
+					curatedLower.add(word.toLowerCase());
+				}
+			}
+		}
+		return { words, curatedLower };
+	}
+
+	async createWordFolder(): Promise<void> {
+		const file = await this.ensureRandomFile();
+		await this.refreshDictionaryStatus();
+		new Notice(`Spellbook: folder ${this.getSpellbookFolderPath()}/ is ready (${file.path} created if it was missing).`);
+	}
+
+	private async ensureRandomFile(): Promise<TFile> {
+		let folder = this.getSpellbookFolder();
+		if (!folder) {
+			await this.app.vault.createFolder(this.getSpellbookFolderPath());
+			const created = this.app.vault.getAbstractFileByPath(this.getSpellbookFolderPath());
+			if (!(created instanceof TFolder)) {
+				throw new Error(`Could not create folder ${this.getSpellbookFolderPath()}.`);
+			}
+			folder = created;
 		}
 
-		const file = this.app.vault.getAbstractFileByPath(path);
-		return file instanceof TFile ? file : null;
+		const path = this.getFolderPath(RANDOM_FILE_NAME);
+		const existing = this.app.vault.getAbstractFileByPath(path);
+		if (existing instanceof TFile) {
+			return existing;
+		}
+		return await this.app.vault.create(path, RANDOM_FILE_HEADER);
+	}
+
+	// The only word-list file the plugin ever writes; strictly append-only.
+	private async appendWordsToRandomFile(newWords: string[]): Promise<number> {
+		if (newWords.length === 0) {
+			return 0;
+		}
+		const file = await this.ensureRandomFile();
+		await this.app.vault.process(file, (content) => appendWords(content, newWords));
+		return newWords.length;
 	}
 
 	private getCandidateFromEditor(editor: Editor): string | null {
@@ -455,30 +526,19 @@ export default class SpellbookPlugin extends Plugin {
 		return candidate || null;
 	}
 
-	private async addWordFromCandidate(candidate: string | null): Promise<void> {
+	async addWordFromCandidate(candidate: string | null): Promise<void> {
 		if (!candidate) {
 			new Notice("Spellbook: no word found in the selection.");
 			return;
 		}
 
-		const sourceFile = this.getSourceFile();
-		if (!sourceFile) {
-			new Notice("Spellbook: set the source note in settings first.");
-			return;
-		}
-
-		let addedToNote = false;
+		let addedToRandomFile = false;
 		let addedToDictionary = false;
 		try {
-			const content = await this.app.vault.read(sourceFile);
-			const words = extractLineWordsFromNote(content);
+			const { words } = await this.collectFolderWords();
 			const lower = candidate.toLowerCase();
 			if (!words.some((word) => word.toLowerCase() === lower)) {
-				await this.app.vault.process(
-					sourceFile,
-					() => buildAuthoritativeNoteContent([...words, candidate], content)
-				);
-				addedToNote = true;
+				addedToRandomFile = (await this.appendWordsToRandomFile([candidate])) > 0;
 			}
 
 			const session = this.getSpellCheckerSession();
@@ -494,9 +554,9 @@ export default class SpellbookPlugin extends Plugin {
 			return;
 		}
 
-		if (addedToNote || addedToDictionary) {
+		if (addedToRandomFile || addedToDictionary) {
 			const places = [
-				addedToNote ? "note" : null,
+				addedToRandomFile ? RANDOM_FILE_NAME : null,
 				addedToDictionary ? "dictionary" : null,
 			].filter((place): place is string => place !== null);
 			new Notice(`Spellbook: added "${candidate}" to the ${places.join(" and ")}.`);
@@ -505,27 +565,16 @@ export default class SpellbookPlugin extends Plugin {
 		}
 	}
 
-	private getAuditReportPath(): string {
-		const configured = (this.settings.auditReportPath ?? "").trim();
-		return normalizePath(configured || DEFAULT_AUDIT_REPORT_PATH);
-	}
+	private async buildAuditReport(): Promise<AuditReport> {
+		const hostWords = await this.listHostDictionaryWords();
+		const folderPath = this.getSpellbookFolderPath();
+		const { curatedLower } = await this.collectFolderWords();
 
-	async runUnusedWordAudit(): Promise<void> {
-		const reportPath = this.getAuditReportPath();
-
-		let hostWords: string[];
-		try {
-			hostWords = await this.listHostDictionaryWords();
-		} catch (error) {
-			console.error("[spellbook] Audit failed to list dictionary words", error);
-			new Notice("Spellbook: audit failed, the spell checker word list is unavailable.");
-			return;
-		}
-
-		const sourcePath = normalizePath(this.settings.authoritativeNotePath.trim());
 		const usedTokens = new Set<string>();
 		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (file.path === sourcePath || file.path === reportPath) {
+			// Word-list files in the spellbook folder are lists, not prose:
+			// living in one does not count as "using" a word.
+			if (file.path === folderPath || file.path.startsWith(`${folderPath}/`)) {
 				continue;
 			}
 			const text = await this.app.vault.cachedRead(file);
@@ -540,39 +589,141 @@ export default class SpellbookPlugin extends Plugin {
 		const unused = checked
 			.filter((word) => !usedTokens.has(word.toLowerCase()))
 			.sort((a, b) => a.localeCompare(b));
+		const protectedWords = unused.filter((word) => curatedLower.has(word.toLowerCase()));
+		const prunable = unused.filter((word) => !curatedLower.has(word.toLowerCase()));
 
+		return { checkedCount: checked.length, unused, prunable, protected: protectedWords };
+	}
+
+	private buildAuditContent(report: AuditReport): string {
 		const lines = [
 			"# Spellbook audit",
 			"",
 			`- Generated: ${new Date().toLocaleString()}`,
-			`- Dictionary words checked: ${checked.length}`,
-			`- Unused words: ${unused.length}`,
+			`- Dictionary words checked: ${report.checkedCount}`,
+			`- Unused words: ${report.unused.length}`,
+			`- Prunable: ${report.prunable.length}`,
+			`- Protected by curated word files: ${report.protected.length}`,
 			"",
-			"Words below are in the spell check dictionary but appear nowhere else in this vault (the source note and this report are excluded).",
-			"To prune: remove the words you no longer want from the source note, then run \u201cSync to local from authoritative\u201d in the Spellbook settings.",
+			`Words below are in the spell check dictionary but appear nowhere in this vault outside the \`${this.getSpellbookFolderPath()}/\` folder. The command **Prune unused dictionary words** removes the prunable ones from the dictionary and from \`${RANDOM_FILE_NAME}\`; curated word files are never touched.`,
 			"",
-			"## Unused words",
+			"## Prunable words",
 			"",
-			unused.length > 0 ? unused.map((word) => `- ${word}`).join("\n") : "None.",
+			report.prunable.length > 0 ? report.prunable.map((word) => `- ${word}`).join("\n") : "None.",
+			"",
+			"## Protected by curated word files",
+			"",
+			report.protected.length > 0
+				? `Kept because they live in curated word files (not \`${RANDOM_FILE_NAME}\`):\n\n${report.protected.map((word) => `- ${word}`).join("\n")}`
+				: "None.",
 		];
-		const content = `${lines.join("\n")}\n`;
+		return `${lines.join("\n")}\n`;
+	}
 
+	private async writeAuditFile(content: string): Promise<void> {
+		const reportPath = this.getFolderPath(AUDIT_FILE_NAME);
+		const existing = this.app.vault.getAbstractFileByPath(reportPath);
+		if (existing instanceof TFile) {
+			await this.app.vault.modify(existing, content);
+		} else {
+			await this.app.vault.create(reportPath, content);
+		}
+	}
+
+	async runUnusedWordAudit(): Promise<void> {
+		let report: AuditReport;
 		try {
-			const existing = this.app.vault.getAbstractFileByPath(reportPath);
-			if (existing instanceof TFile) {
-				await this.app.vault.modify(existing, content);
-			} else {
-				await this.app.vault.create(reportPath, content);
-			}
+			report = await this.buildAuditReport();
 		} catch (error) {
-			console.error("[spellbook] Failed to write audit report", error);
-			new Notice(`Spellbook: audit failed, could not write ${reportPath}.`);
+			console.error("[spellbook] Audit failed to list dictionary words", error);
+			new Notice("Spellbook: audit failed, the spell checker word list is unavailable.");
 			return;
 		}
 
-		new Notice(unused.length === 0
+		try {
+			await this.writeAuditFile(this.buildAuditContent(report));
+		} catch (error) {
+			console.error("[spellbook] Failed to write audit report", error);
+			new Notice(`Spellbook: audit failed, could not write ${this.getFolderPath(AUDIT_FILE_NAME)}.`);
+			return;
+		}
+
+		new Notice(report.unused.length === 0
 			? "Spellbook audit: no unused dictionary words."
-			: `Spellbook audit: ${unused.length} unused word${unused.length === 1 ? "" : "s"} \u2192 ${reportPath}`);
+			: `Spellbook audit: ${report.unused.length} unused word${report.unused.length === 1 ? "" : "s"} (${report.prunable.length} prunable) \u2192 ${this.getFolderPath(AUDIT_FILE_NAME)}`);
+	}
+
+	async pruneUnusedWords(): Promise<void> {
+		let report: AuditReport;
+		try {
+			report = await this.buildAuditReport();
+		} catch (error) {
+			console.error("[spellbook] Prune scan failed to list dictionary words", error);
+			new Notice("Spellbook: prune scan failed, the spell checker word list is unavailable.");
+			return;
+		}
+
+		if (report.prunable.length === 0) {
+			new Notice("Spellbook prune: nothing to prune (no unused words outside curated files).");
+			return;
+		}
+
+		new PruneConfirmationModal(this.app, report.prunable, () => {
+			void this.executePrune(report.prunable);
+		}).open();
+	}
+
+	// Deletes from the spell checker dictionary and from random.md only;
+	// curated word files are never modified.
+	async executePrune(words: string[]): Promise<void> {
+		const report = await this.buildAuditReport();
+		const stillPrunable = new Set(report.prunable);
+		const targets = [...new Set(words.map((word) => word.trim()).filter((word) => stillPrunable.has(word)))];
+
+		const session = this.getSpellCheckerSession();
+		const removeFunction = session?.removeWordFromSpellCheckerDictionary;
+		if (!session || typeof removeFunction !== "function") {
+			new Notice("Spellbook: prune failed, the spell checker removal API is unavailable.");
+			return;
+		}
+
+		let removedCount = 0;
+		for (const word of targets) {
+			try {
+				const removed = removeFunction.call(session, word);
+				if (removed) {
+					removedCount += 1;
+				}
+			} catch (error) {
+				console.error("[spellbook] Failed to remove word", word, error);
+			}
+		}
+
+		const lowerTargets = new Set(targets.map((word) => word.toLowerCase()));
+		const randomFile = await this.ensureRandomFile();
+		await this.app.vault.process(randomFile, (content) => removeWordLines(content, lowerTargets));
+
+		const lines = [
+			"# Spellbook audit",
+			"",
+			`- Pruned: ${new Date().toLocaleString()}`,
+			`- Words removed from dictionary: ${removedCount}`,
+			`- Also removed from ${RANDOM_FILE_NAME}: ${lowerTargets.size}`,
+			"",
+			`To undo: paste the words below into \`${RANDOM_FILE_NAME}\` (or any file in \`${this.getSpellbookFolderPath()}/\`) and run a Spellbook sync.`,
+			"",
+			"## Pruned words",
+			"",
+			targets.length > 0 ? targets.map((word) => `- ${word}`).join("\n") : "None.",
+		];
+		try {
+			await this.writeAuditFile(`${lines.join("\n")}\n`);
+		} catch (error) {
+			console.error("[spellbook] Failed to write prune report", error);
+		}
+
+		await this.refreshDictionaryStatus();
+		new Notice(`Spellbook prune: removed ${removedCount} word${removedCount === 1 ? "" : "s"} from the dictionary and ${RANDOM_FILE_NAME}.`);
 	}
 
 	private getSpellCheckerSession() {
@@ -604,5 +755,48 @@ export default class SpellbookPlugin extends Plugin {
 
 		const words = await listFunction.call(session);
 		return Array.isArray(words) ? words : [];
+	}
+}
+
+class PruneConfirmationModal extends Modal {
+	private readonly words: string[];
+	private readonly onConfirm: () => void;
+
+	constructor(app: Plugin["app"], words: string[], onConfirm: () => void) {
+		super(app);
+		this.words = words;
+		this.onConfirm = onConfirm;
+	}
+
+	onOpen() {
+		const { contentEl } = this;
+		contentEl.empty();
+
+		contentEl.createEl("h2", { text: "Prune unused dictionary words?" });
+		contentEl.createEl("p", {
+			text: `This removes ${this.words.length} word${this.words.length === 1 ? "" : "s"} from the spell check dictionary and from ${RANDOM_FILE_NAME}. Words that live in curated word files are never touched.`,
+		});
+		contentEl.createEl("p", {
+			text: "Removal cannot be undone by a sync: the words are listed in the audit note afterwards, so you can paste them back if you change your mind.",
+		});
+
+		const sampleSize = 25;
+		const sample = this.words.slice(0, sampleSize);
+		contentEl.createEl("p", { text: `Words to remove${this.words.length > sampleSize ? ` (first ${sampleSize} of ${this.words.length})` : ""}:` });
+		contentEl.createEl("pre", { text: sample.join(", ") });
+
+		const buttonRow = contentEl.createDiv({ cls: "spellbook-modal-buttons" });
+		const cancelButton = buttonRow.createEl("button", { text: "Cancel" });
+		cancelButton.onclick = () => this.close();
+
+		const pruneButton = buttonRow.createEl("button", { text: `Prune ${this.words.length} words`, cls: "mod-warning" });
+		pruneButton.onclick = () => {
+			this.close();
+			this.onConfirm();
+		};
+	}
+
+	onClose() {
+		this.contentEl.empty();
 	}
 }
