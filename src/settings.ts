@@ -1,14 +1,16 @@
 import { App, Notice, PluginSettingTab, Setting, SuggestModal, TFile, normalizePath } from "obsidian";
-import DictionarySyncPlugin, { SyncDirection } from "./main";
+import SpellbookPlugin, { SyncDirection } from "./main";
 import { createSettingsGroup } from "./utils/settings-compat";
 
 export type SyncBehavior = "bidirectional" | "authoritative-add-only";
 
-export interface DictSyncSettings {
+export interface SpellbookSettings {
 	authoritativeNotePath: string;
 	syncBehavior: SyncBehavior;
 	syncOnOpen: boolean;
+	syncOnNoteChange: boolean;
 	syncIntervalMinutes: number;
+	auditReportPath: string;
 	lastSyncTime: string | null;
 	lastSyncStatus: "idle" | "syncing" | "error";
 	lastSyncError: string | null;
@@ -21,11 +23,13 @@ export interface DictSyncSettings {
 	hostDictionaryError: string | null;
 }
 
-export const DEFAULT_SETTINGS: DictSyncSettings = {
+export const DEFAULT_SETTINGS: SpellbookSettings = {
 	authoritativeNotePath: "",
 	syncBehavior: "bidirectional",
 	syncOnOpen: false,
+	syncOnNoteChange: false,
 	syncIntervalMinutes: 0,
+	auditReportPath: "Spellbook Audit.md",
 	lastSyncTime: null,
 	lastSyncStatus: "idle",
 	lastSyncError: null,
@@ -37,13 +41,13 @@ export const DEFAULT_SETTINGS: DictSyncSettings = {
 	hostDictionaryError: null,
 };
 
-export class DictSyncSettingTab extends PluginSettingTab {
-	plugin: DictionarySyncPlugin;
+export class SpellbookSettingTab extends PluginSettingTab {
+	plugin: SpellbookPlugin;
 	private statusArea: HTMLTextAreaElement | null = null;
 	private intervalDescEl: HTMLElement | null = null;
 	private refreshTimerId: number | null = null;
 
-	constructor(app: App, plugin: DictionarySyncPlugin) {
+	constructor(app: App, plugin: SpellbookPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
@@ -125,6 +129,19 @@ export class DictSyncSettingTab extends PluginSettingTab {
 
 		syncGroup.addSetting((setting) => {
 			setting
+				.setName("On note change")
+				.setDesc("Run a sync shortly after the source note is modified. Avoids the need for interval polling.")
+				.addToggle((toggle) => {
+					toggle
+						.setValue(this.plugin.settings.syncOnNoteChange)
+						.onChange(async (value) => {
+							await this.plugin.updateSettings({ syncOnNoteChange: value });
+						});
+				});
+		});
+
+		syncGroup.addSetting((setting) => {
+			setting
 				.setName("Interval (minutes)")
 				.setDesc(this.buildIntervalDesc())
 				.addText((text) => {
@@ -175,6 +192,31 @@ export class DictSyncSettingTab extends PluginSettingTab {
 			);
 		});
 
+		const auditGroup = createSettingsGroup(containerEl, "Unused-word audit", this.plugin.manifest.id);
+		auditGroup.addSetting((setting) => {
+			setting
+				.setName("Report note")
+				.setDesc("Vault note where the audit report is written.")
+				.addText((text) => {
+					text
+						.setPlaceholder("Spellbook Audit.md")
+						.setValue(this.plugin.settings.auditReportPath)
+						.onChange(async (value) => {
+							await this.plugin.updateSettings({ auditReportPath: normalizePath(value.trim()) });
+						});
+				});
+		});
+		auditGroup.addSetting((setting) => {
+			setting
+				.setName("Audit unused words")
+				.setDesc("Scan the vault and list dictionary words that appear nowhere else. The source note and the report itself are excluded.")
+				.addButton((button) => {
+					button.setButtonText("Run audit").onClick(() => {
+						void this.plugin.runUnusedWordAudit();
+					});
+				});
+		});
+
 		const statusGroup = createSettingsGroup(containerEl, "Status", this.plugin.manifest.id);
 		const status = this.plugin.settings;
 
@@ -184,7 +226,7 @@ export class DictSyncSettingTab extends PluginSettingTab {
 				.setDesc("Copyable summary of current sync status and build info.");
 
 			const statusArea = setting.controlEl.createEl("textarea", {
-				cls: "dictionary-sync-status",
+				cls: "spellbook-status",
 			});
 			statusArea.value = this.buildStatusText();
 			statusArea.rows = 13;
@@ -208,7 +250,7 @@ export class DictSyncSettingTab extends PluginSettingTab {
 								await navigator.clipboard.writeText(status.dictionaryPath ?? "");
 								new Notice("Dictionary path copied.");
 							} catch (error) {
-								console.error("[dictionary-sync] Failed to copy path", error);
+								console.error("[spellbook] Failed to copy path", error);
 								new Notice("Failed to copy dictionary path.");
 							}
 						});
@@ -233,7 +275,7 @@ export class DictSyncSettingTab extends PluginSettingTab {
 			`Node: ${env.nodeVersion}`,
 			`Current status: ${status.lastSyncStatus}`,
 			`Sync behavior: ${status.syncBehavior}`,
-			`Sync trigger: on-open ${status.syncOnOpen ? "enabled" : "disabled"}, interval ${status.syncIntervalMinutes} min`,
+			`Sync trigger: on-open ${status.syncOnOpen ? "enabled" : "disabled"}, on-note-change ${status.syncOnNoteChange ? "enabled" : "disabled"}, interval ${status.syncIntervalMinutes} min`,
 			`Last sync time: ${status.lastSyncTime ?? "Never"}`,
 			`Time until next sync: ${formatNextSync(this.plugin.getNextSyncAt())}`,
 			`Last error: ${status.lastSyncError ?? "None"}`,

@@ -1,11 +1,13 @@
-import { MarkdownView, Notice, Plugin, TFile, normalizePath } from "obsidian";
+import { Editor, MarkdownView, Menu, Notice, Plugin, TFile, normalizePath } from "obsidian";
 import * as electron from "electron";
 import * as os from "os";
-import { DEFAULT_SETTINGS, DictSyncSettingTab, DictSyncSettings, SyncBehavior } from "./settings";
+import { DEFAULT_SETTINGS, SpellbookSettings, SpellbookSettingTab, SyncBehavior } from "./settings";
 import { buildAuthoritativeNoteContent, extractLineWordsFromNote } from "./utils/dictionary";
 import { resolveDictionaryPath, resolveUserDataPath } from "./utils/dictionary-path";
 
-type SyncTrigger = "manual" | "command" | "vault-open" | "interval";
+type SyncTrigger = "manual" | "command" | "vault-open" | "interval" | "note-change";
+const NOTE_CHANGE_SYNC_DEBOUNCE_MS = 1500;
+const DEFAULT_AUDIT_REPORT_PATH = "Spellbook Audit.md";
 export type SyncDirection = "bidirectional" | "authoritative-to-local" | "local-to-authoritative" | "authoritative-add-only";
 
 declare const __PLUGIN_VERSION__: string;
@@ -30,11 +32,12 @@ type ElectronCompat = typeof import("electron") & {
 	};
 };
 
-export default class DictionarySyncPlugin extends Plugin {
-	settings: DictSyncSettings;
+export default class SpellbookPlugin extends Plugin {
+	settings: SpellbookSettings;
 	private syncInProgress = false;
 	private syncIntervalId: number | null = null;
-	private settingsTab: DictSyncSettingTab | null = null;
+	private noteChangeTimerId: number | null = null;
+	private settingsTab: SpellbookSettingTab | null = null;
 	private nextSyncAt: number | null = null;
 	readonly buildInfo = {
 		version: typeof __PLUGIN_VERSION__ !== "undefined" ? __PLUGIN_VERSION__ : "unknown",
@@ -53,7 +56,7 @@ export default class DictionarySyncPlugin extends Plugin {
 	async onload() {
 		await this.loadSettings();
 
-		this.settingsTab = new DictSyncSettingTab(this.app, this);
+		this.settingsTab = new SpellbookSettingTab(this.app, this);
 		this.addSettingTab(this.settingsTab);
 
 		this.addCommand({
@@ -62,6 +65,61 @@ export default class DictionarySyncPlugin extends Plugin {
 			callback: () => {
 				void this.syncNow("command", this.getDefaultDirection());
 			},
+		});
+
+		this.addCommand({
+			id: "add-selection",
+			name: "Add selection or word under cursor to dictionary",
+			editorCallback: (editor: Editor) => {
+				void this.addWordFromCandidate(this.getCandidateFromEditor(editor));
+			},
+		});
+
+		this.addCommand({
+			id: "audit-unused-words",
+			name: "Audit unused dictionary words (write report note)",
+			callback: () => {
+				void this.runUnusedWordAudit();
+			},
+		});
+
+		this.registerEvent(this.app.workspace.on("editor-menu", (menu: Menu, editor: Editor) => {
+			const candidate = this.getCandidateFromEditor(editor);
+			if (!candidate) {
+				return;
+			}
+			menu.addItem((item) => {
+				item
+					.setTitle(`Add "${candidate}" to dictionary`)
+					.setIcon("spell-check")
+					.onClick(() => {
+						void this.addWordFromCandidate(candidate);
+					});
+			});
+		}));
+
+		this.registerEvent(this.app.vault.on("modify", (file) => {
+			if (!this.settings.syncOnNoteChange || this.syncInProgress || !(file instanceof TFile)) {
+				return;
+			}
+			const sourcePath = normalizePath(this.settings.authoritativeNotePath.trim());
+			if (!sourcePath || file.path !== sourcePath) {
+				return;
+			}
+			if (this.noteChangeTimerId !== null) {
+				window.clearTimeout(this.noteChangeTimerId);
+			}
+			this.noteChangeTimerId = window.setTimeout(() => {
+				this.noteChangeTimerId = null;
+				void this.syncNow("note-change", this.getDefaultDirection());
+			}, NOTE_CHANGE_SYNC_DEBOUNCE_MS);
+		}));
+
+		this.register(() => {
+			if (this.noteChangeTimerId !== null) {
+				window.clearTimeout(this.noteChangeTimerId);
+				this.noteChangeTimerId = null;
+			}
 		});
 
 		this.app.workspace.onLayoutReady(() => {
@@ -83,7 +141,7 @@ export default class DictionarySyncPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		const stored = await this.loadData() as Partial<DictSyncSettings>;
+		const stored = await this.loadData() as Partial<SpellbookSettings>;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, stored);
 	}
 
@@ -92,13 +150,13 @@ export default class DictionarySyncPlugin extends Plugin {
 		await this.saveData(persisted);
 	}
 
-	async updateSettings(partial: Partial<DictSyncSettings>) {
+	async updateSettings(partial: Partial<SpellbookSettings>) {
 		this.settings = Object.assign({}, this.settings, partial);
 		await this.saveSettings();
 		this.settingsTab?.refresh();
 	}
 
-	private stripVolatileSettings(settings: DictSyncSettings): DictSyncSettings {
+	private stripVolatileSettings(settings: SpellbookSettings): SpellbookSettings {
 		return {
 			...settings,
 			dictionaryPath: null,
@@ -161,7 +219,7 @@ export default class DictionarySyncPlugin extends Plugin {
 				await this.updateSettings({ lastSourceWordCount: 0 });
 			}
 		} catch (error) {
-			console.error("[dictionary-sync] Failed to read source note", error);
+			console.error("[spellbook] Failed to read source note", error);
 			await this.updateSettings({ lastSourceWordCount: 0 });
 		}
 
@@ -224,7 +282,7 @@ export default class DictionarySyncPlugin extends Plugin {
 				lastSyncError: error instanceof Error ? error.message : String(error),
 			});
 
-			console.error("[dictionary-sync] Sync failed", error);
+			console.error("[spellbook] Sync failed", error);
 
 			if (trigger === "manual" || trigger === "command") {
 				new Notice("Dictionary sync failed. Check settings for details.");
@@ -350,7 +408,7 @@ export default class DictionarySyncPlugin extends Plugin {
 					addedCount += 1;
 				}
 			} catch (error) {
-				console.error("[dictionary-sync] Failed to add word", word, error);
+				console.error("[spellbook] Failed to add word", word, error);
 			}
 		}
 
@@ -366,7 +424,7 @@ export default class DictionarySyncPlugin extends Plugin {
 								removedCount += 1;
 							}
 						} catch (error) {
-							console.error("[dictionary-sync] Failed to remove word", word, error);
+							console.error("[spellbook] Failed to remove word", word, error);
 						}
 					}
 				} else {
@@ -404,6 +462,143 @@ export default class DictionarySyncPlugin extends Plugin {
 
 		const file = this.app.vault.getAbstractFileByPath(path);
 		return file instanceof TFile ? file : null;
+	}
+
+	private getCandidateFromEditor(editor: Editor): string | null {
+		const selection = editor.getSelection()?.trim() ?? "";
+		let raw = selection;
+		if (!raw) {
+			const cursor = editor.getCursor();
+			const line = editor.getLine(cursor.line) ?? "";
+			const before = line.slice(0, cursor.ch).match(/[^\s"'`()[\]{},.;:!?]+$/)?.[0] ?? "";
+			const after = line.slice(cursor.ch).match(/^[^\s"'`()[\]{},.;:!?]+/)?.[0] ?? "";
+			raw = before + after;
+		}
+		const firstToken = raw.split(/\s+/)[0] ?? "";
+		const candidate = firstToken
+			.replace(/^["'`(\\[\{<]+/, "")
+			.replace(/["'`)\]\}>.,;:!?]+$/, "");
+		return candidate || null;
+	}
+
+	private async addWordFromCandidate(candidate: string | null): Promise<void> {
+		if (!candidate) {
+			new Notice("Spellbook: no word found in the selection.");
+			return;
+		}
+
+		const sourceFile = this.getSourceFile();
+		if (!sourceFile) {
+			new Notice("Spellbook: set the source note in settings first.");
+			return;
+		}
+
+		let addedToNote = false;
+		let addedToDictionary = false;
+		try {
+			const content = await this.app.vault.read(sourceFile);
+			const words = extractLineWordsFromNote(content);
+			const lower = candidate.toLowerCase();
+			if (!words.some((word) => word.toLowerCase() === lower)) {
+				await this.app.vault.process(
+					sourceFile,
+					() => buildAuthoritativeNoteContent([...words, candidate], content)
+				);
+				addedToNote = true;
+			}
+
+			const session = this.getSpellCheckerSession();
+			const addFunction = session?.addWordToSpellCheckerDictionary;
+			if (session && typeof addFunction === "function") {
+				addedToDictionary = addFunction.call(session, candidate) === true;
+			}
+
+			await this.refreshDictionaryStatus();
+		} catch (error) {
+			console.error("[spellbook] Failed to add word from editor", error);
+			new Notice("Spellbook: failed to add the word. Check the console for details.");
+			return;
+		}
+
+		if (addedToNote || addedToDictionary) {
+			const places = [
+				addedToNote ? "note" : null,
+				addedToDictionary ? "dictionary" : null,
+			].filter((place): place is string => place !== null);
+			new Notice(`Spellbook: added "${candidate}" to the ${places.join(" and ")}.`);
+		} else {
+			new Notice(`Spellbook: "${candidate}" is already in the dictionary.`);
+		}
+	}
+
+	private getAuditReportPath(): string {
+		const configured = (this.settings.auditReportPath ?? "").trim();
+		return normalizePath(configured || DEFAULT_AUDIT_REPORT_PATH);
+	}
+
+	async runUnusedWordAudit(): Promise<void> {
+		const reportPath = this.getAuditReportPath();
+
+		let hostWords: string[];
+		try {
+			hostWords = await this.listHostDictionaryWords();
+		} catch (error) {
+			console.error("[spellbook] Audit failed to list dictionary words", error);
+			new Notice("Spellbook: audit failed, the spell checker word list is unavailable.");
+			return;
+		}
+
+		const sourcePath = normalizePath(this.settings.authoritativeNotePath.trim());
+		const usedTokens = new Set<string>();
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (file.path === sourcePath || file.path === reportPath) {
+				continue;
+			}
+			const text = await this.app.vault.cachedRead(file);
+			for (const token of text.toLowerCase().split(/[^\p{L}\p{N}'-]+/u)) {
+				if (token) {
+					usedTokens.add(token);
+				}
+			}
+		}
+
+		const checked = [...new Set(hostWords.map((word) => word.trim()).filter((word) => word.length > 0))];
+		const unused = checked
+			.filter((word) => !usedTokens.has(word.toLowerCase()))
+			.sort((a, b) => a.localeCompare(b));
+
+		const lines = [
+			"# Spellbook audit",
+			"",
+			`- Generated: ${new Date().toLocaleString()}`,
+			`- Dictionary words checked: ${checked.length}`,
+			`- Unused words: ${unused.length}`,
+			"",
+			"Words below are in the spell check dictionary but appear nowhere else in this vault (the source note and this report are excluded).",
+			"To prune: remove the words you no longer want from the source note, then run \u201cSync to local from authoritative\u201d in the Spellbook settings.",
+			"",
+			"## Unused words",
+			"",
+			unused.length > 0 ? unused.map((word) => `- ${word}`).join("\n") : "None.",
+		];
+		const content = `${lines.join("\n")}\n`;
+
+		try {
+			const existing = this.app.vault.getAbstractFileByPath(reportPath);
+			if (existing instanceof TFile) {
+				await this.app.vault.modify(existing, content);
+			} else {
+				await this.app.vault.create(reportPath, content);
+			}
+		} catch (error) {
+			console.error("[spellbook] Failed to write audit report", error);
+			new Notice(`Spellbook: audit failed, could not write ${reportPath}.`);
+			return;
+		}
+
+		new Notice(unused.length === 0
+			? "Spellbook audit: no unused dictionary words."
+			: `Spellbook audit: ${unused.length} unused word${unused.length === 1 ? "" : "s"} \u2192 ${reportPath}`);
 	}
 
 	private getSpellCheckerSession() {
