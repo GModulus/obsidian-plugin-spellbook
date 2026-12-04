@@ -1,7 +1,3 @@
-export function normalizeWord(word: string): string {
-	return word.trim().toLowerCase();
-}
-
 export function splitFrontmatter(content: string): { frontmatter: string | null; body: string } {
 	if (!content.startsWith("---")) {
 		return { frontmatter: null, body: content };
@@ -22,53 +18,15 @@ export function splitFrontmatter(content: string): { frontmatter: string | null;
 	return { frontmatter, body };
 }
 
-export function extractWordsFromNote(content: string): string[] {
-	const { body } = splitFrontmatter(content);
-	const lines = body.split(/\r?\n/);
-	const words: string[] = [];
-	const seen = new Set<string>();
-	let inCodeBlock = false;
-
-	for (const rawLine of lines) {
-		const line = rawLine.trim();
-		if (!line) {
-			continue;
-		}
-
-		if (line.startsWith("```")) {
-			inCodeBlock = !inCodeBlock;
-			continue;
-		}
-
-		if (inCodeBlock || line.startsWith("<!--")) {
-			continue;
-		}
-
-		const candidate = extractWordCandidate(line);
-		if (!candidate) {
-			continue;
-		}
-
-		const normalized = normalizeWord(candidate);
-		if (!normalized || seen.has(normalized)) {
-			continue;
-		}
-
-		seen.add(normalized);
-		words.push(candidate);
-	}
-
-	return words;
-}
-
 export function extractLineWordsFromNote(content: string): string[] {
 	const { body } = splitFrontmatter(content);
 	const lines = body.split(/\r?\n/);
 	const words: string[] = [];
 	let inCodeBlock = false;
+	let inCommentBlock = false;
 
 	for (const rawLine of lines) {
-		const line = rawLine.trim();
+		let line = rawLine.trim();
 		if (!line) {
 			continue;
 		}
@@ -82,7 +40,44 @@ export function extractLineWordsFromNote(content: string): string[] {
 			continue;
 		}
 
-		words.push(line);
+		// Multi-line Obsidian comment block: everything until the closing %% is ignored.
+		if (inCommentBlock) {
+			if (line.includes("%%")) {
+				inCommentBlock = false;
+			}
+			continue;
+		}
+
+		// Lines opening a %% comment either close it on the same line
+		// (`%% note %%`) or start a block; either way they yield no word.
+		if (line.startsWith("%%")) {
+			if (!line.includes("%%", 2)) {
+				inCommentBlock = true;
+			}
+			continue;
+		}
+
+		// Trailing inline comment: `word %% note %%` keeps the word.
+		const commentIndex = line.indexOf("%%");
+		if (commentIndex !== -1) {
+			line = line.slice(0, commentIndex).trim();
+			if (!line) {
+				continue;
+			}
+		}
+
+		// Strip markdown prefixes, then keep only the first token:
+		// text after whitespace is not part of the word.
+		const candidate = line
+			.replace(/^#+\s+/, "")
+			.replace(/^>\s+/, "")
+			.replace(/^[-*+]\s+/, "")
+			.replace(/^\d+[.)]\s+/, "")
+			.split(/\s+/)[0];
+
+		if (candidate) {
+			words.push(candidate);
+		}
 	}
 
 	return words;
@@ -98,32 +93,4 @@ export function buildAuthoritativeNoteContent(words: string[], originalContent: 
 	}
 
 	return `${frontmatter}\n${body}${suffix}`;
-}
-
-function extractWordCandidate(line: string): string | null {
-	let cleaned = line
-		.replace(/^#+\s+/, "")
-		.replace(/^>\s+/, "")
-		.replace(/^[-*+]\s+/, "")
-		.replace(/^\d+[.)]\s+/, "");
-
-	const separatorIndex = findSeparatorIndex(cleaned);
-	if (separatorIndex !== -1) {
-		cleaned = cleaned.slice(0, separatorIndex).trim();
-	}
-
-	const match = cleaned.match(/^[A-Za-z][A-Za-z'-]*/);
-	return match ? match[0] : null;
-}
-
-function findSeparatorIndex(line: string): number {
-	const separators = [" : ", " - ", ":"];
-	for (const separator of separators) {
-		const index = line.indexOf(separator);
-		if (index !== -1) {
-			return index;
-		}
-	}
-
-	return -1;
 }
