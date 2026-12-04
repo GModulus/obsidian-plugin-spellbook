@@ -5,6 +5,8 @@ Synchronize Obsidian's spell check dictionary with word-list notes in your vault
 
 **Spellbook** is a fork of the (archived) [Dictionary Sync](https://github.com/kquinsland01/obsidian-plugin-dictionary-sync) plugin by David V. Kimball. The upstream project and its design remain the foundation; Spellbook fixes its word-extraction bugs and reworks the storage model so word lists can be organized into files.
 
+![Spellbook settings tab: word list folder, sync behavior, and sync triggers](images/settings.png)
+
 ## Contents
 
 - [Why this exists](#why-this-exists)
@@ -46,6 +48,10 @@ Your curated files are **read-only**: Spellbook parses them but never rewrites, 
 
 All features use Obsidian's plugin APIs plus Electron's spell checker APIs, so they behave the same on Linux, macOS, and Windows.
 
+After an audit and a prune, the report note records exactly what was removed and how to undo it:
+
+![Audit report note listing pruned words with an undo recipe](images/audit-report.png)
+
 ## Word list format
 
 Word files are plain lists: **one word per line**. When reading any file in the folder, Spellbook ignores:
@@ -58,6 +64,10 @@ Word files are plain lists: **one word per line**. When reading any file in the 
 - markdown list/heading/quote prefixes (`-`, `1.`, `#`, `>`), which are stripped before the word is read
 
 Case is preserved as written. The spell checker treats case variations separately.
+
+`random.md` starts with a header comment and is then just one word per line:
+
+![random.md word list in reading view with the managed-by-Spellbook comment](images/random-word-list.png)
 
 ## Settings
 
