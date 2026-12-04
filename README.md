@@ -1,9 +1,9 @@
 <!-- omit from toc -->
 # Obsidian Spellbook Plugin
 
-Synchronize Obsidian's spell check dictionary with a note in your vault — so your custom words travel between devices with your vault, not despite it.
+Synchronize Obsidian's spell check dictionary with word-list notes in your vault — so your custom words travel between devices with your vault, not despite it.
 
-**Spellbook** is a fork of the (archived) [Dictionary Sync](https://github.com/kquinsland01/obsidian-plugin-dictionary-sync) plugin by David V. Kimball. The upstream project and its design remain the foundation; Spellbook fixes its word-extraction bugs and adds workflow features.
+**Spellbook** is a fork of the (archived) [Dictionary Sync](https://github.com/kquinsland01/obsidian-plugin-dictionary-sync) plugin by David V. Kimball. The upstream project and its design remain the foundation; Spellbook fixes its word-extraction bugs and reworks the storage model so word lists can be organized into files.
 
 ## Contents
 
@@ -25,24 +25,30 @@ External scripts that edit the dictionary file directly are fragile: Obsidian mu
 
 ## How it works
 
-One vault note is the **source note** — the authoritative word list. Spellbook keeps it and the spell check dictionary in sync:
+One vault **folder** (default `spellbook/`) holds your word lists, split into as many notes as you like: `medical-terms.md`, `names.md`, `gaming.md` — organize them however you want. On every sync Spellbook reads **all** `.md` files in the folder and reconciles their words with the spell check dictionary:
 
-- **Bi-directional merge** (default): both sides get the union of all words.
-- **Authoritative → local (add-only)**: words from the note are added to the dictionary; nothing is removed.
-- One-way overwrites are available from the settings tab and are marked destructive: *authoritative → local* removes dictionary words that are not in the note, and *local → authoritative* rewrites the note from the dictionary.
+- **Bi-directional merge** (default): every folder word is added to the dictionary, and words found *only* in the dictionary are captured into `random.md`. Both sides end up with the union.
+- **Folder → dictionary (add-only)**: folder words are added to the dictionary; nothing is removed and nothing is captured.
+- One-way actions in the settings tab: *overwrite dictionary from folder* is destructive (the dictionary becomes exactly your folder's words); *capture dictionary words into random.md* is purely additive.
+
+Your curated files are **read-only**: Spellbook parses them but never rewrites, re-sorts, or deletes them. The only files the plugin writes are:
+
+- `random.md` — append-only landing zone for words added via right-click and for dictionary-only words captured on sync. Move those words into curated files whenever you like; sync doesn't care which file a word lives in.
+- `audit.md` — the unused-word report, fully generated (see below).
 
 ## Features
 
-- **Sync on demand** via the command palette (`Sync dictionary now`), the settings tab, on vault open, on an interval, or automatically after the source note changes (debounced).
-- **Add selection to dictionary**: right-click a word (or any selection) in the editor, or run `Add selection or word under cursor to dictionary`, and Spellbook appends it to the source note *and* the spell check dictionary in one step.
-- **Unused-word audit**: `Audit unused dictionary words` scans every note in the vault and writes a report listing dictionary words that appear nowhere else — candidates for pruning after years of add-only syncing. The report note tells you how to prune safely.
+- **Sync on demand** via the command palette (`Sync dictionary now`), the settings tab, on vault open, or on an interval.
+- **Add selection to dictionary**: right-click a word (or any selection) in the editor, or run `Add selection or word under cursor to dictionary`, and Spellbook adds it to the spell check dictionary *and* appends it to `random.md` in one step — deduplicated case-insensitively against every file in the folder.
+- **Unused-word audit**: `Audit unused dictionary words` scans every note in the vault and writes `audit.md` listing dictionary words that appear nowhere outside the spellbook folder. The report splits them into **prunable** words and **protected** words (kept because you deliberately put them in a curated file).
+- **Prune unused words**: `Prune unused dictionary words` shows a confirmation modal listing what would go, then deletes prunable words from the dictionary and from `random.md`. Curated files are never touched; the audit note records the pruned words so you can paste them back to undo.
 - **Status summary** in the settings tab: plugin/Obsidian/Electron/OS versions, word counts, next scheduled sync, and last error, all copy-pasteable for bug reports.
 
 All features use Obsidian's plugin APIs plus Electron's spell checker APIs, so they behave the same on Linux, macOS, and Windows.
 
 ## Word list format
 
-The source note is a plain list: **one word per line**. When reading the note, Spellbook ignores:
+Word files are plain lists: **one word per line**. When reading any file in the folder, Spellbook ignores:
 
 - YAML frontmatter
 - fenced code blocks
@@ -57,20 +63,19 @@ Case is preserved as written. The spell checker treats case variations separatel
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Source note | — | Vault path of the authoritative word list |
+| Word list folder | `spellbook` | Vault folder whose `.md` files feed the dictionary; **Create** makes it with a starter `random.md` |
 | Sync behavior | Bi-directional merge | How automatic syncs reconcile the two sides |
 | On vault open | off | Sync when the vault loads |
-| On note change | off | Debounced sync after the source note is modified |
 | Interval | 0 (off) | Sync every N minutes |
-| Audit report note | `Spellbook Audit.md` | Where the unused-word report is written |
 
-The destructive one-way syncs and the status summary live in the settings tab as well.
+The one-way actions, the audit/prune buttons, and the status summary live in the settings tab as well.
 
 ## Limitations
 
 - **Desktop only.** The spell check dictionary is an Electron feature; mobile Obsidian has no equivalent API to sync against.
 - The plugin needs Obsidian 1.11.0 or newer.
-- One-way *authoritative → local* removal depends on Obsidian exposing dictionary removal; when unavailable the plugin warns and adds without removing.
+- One-way *overwrite dictionary from folder* and prune depend on Obsidian exposing dictionary removal; when unavailable the plugin warns and only adds.
+- `audit.md` inside the folder is reserved for the plugin's report; word files elsewhere in the vault (outside the folder) are treated as prose, not word lists.
 
 ## Installing
 
