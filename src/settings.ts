@@ -251,7 +251,6 @@ export class SpellbookSettingTab extends PluginSettingTab {
 		const env = this.plugin.getEnvironmentInfo();
 		const lines = [
 			`Plugin version: ${this.plugin.buildInfo.version}`,
-			`Git hash: ${this.plugin.buildInfo.gitHash}`,
 			`Obsidian version: ${env.obsidianVersion}`,
 			`Platform: ${env.platform} (${env.arch})`,
 			`OS version: ${env.osVersion}`,

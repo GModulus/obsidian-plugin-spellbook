@@ -13,7 +13,6 @@ const RANDOM_FILE_HEADER = "%% Managed by Spellbook: newly added words are appen
 export type SyncDirection = "bidirectional" | "authoritative-to-local" | "local-to-authoritative" | "authoritative-add-only";
 
 declare const __PLUGIN_VERSION__: string;
-declare const __GIT_HASH__: string;
 
 type SpellCheckerSession = {
 	listWordsInSpellCheckerDictionary?: (...args: unknown[]) => Promise<string[]>;
@@ -50,7 +49,6 @@ export default class SpellbookPlugin extends Plugin {
 	private legacyNotePath = "";
 	readonly buildInfo = {
 		version: typeof __PLUGIN_VERSION__ !== "undefined" ? __PLUGIN_VERSION__ : "unknown",
-		gitHash: typeof __GIT_HASH__ !== "undefined" ? __GIT_HASH__ : "unknown",
 	};
 	private cachedEnvInfo: {
 		obsidianVersion: string;

@@ -2,7 +2,6 @@ import esbuild from "esbuild";
 import process from "process";
 import { builtinModules } from 'node:module';
 import { existsSync, readFileSync } from "fs";
-import { execSync } from "node:child_process";
 
 const banner =
 	`/*
@@ -30,17 +29,10 @@ const entryPoint = hasSrcMain ? "src/main.ts" : "main.ts";
 // Always build to root for simplicity
 const outfile = "main.js";
 
-const resolveGitHash = () => {
-	if (process.env.GIT_HASH) {
-		return process.env.GIT_HASH;
-	}
-	try {
-		return execSync("git rev-parse --short HEAD").toString().trim();
-	} catch (error) {
-		return "unknown";
-	}
-};
-
+// Build inputs must come only from the committed source: any value derived
+// from the build environment (git state, host paths) breaks byte-for-byte
+// build verification by the community directory, which rebuilds from the
+// release source archive where no git metadata exists.
 const resolvePluginVersion = () => {
 	if (process.env.PLUGIN_VERSION) {
 		return process.env.PLUGIN_VERSION;
@@ -86,7 +78,6 @@ const context = await esbuild.context({
 	minify: false,
 	define: {
 		__PLUGIN_VERSION__: JSON.stringify(resolvePluginVersion()),
-		__GIT_HASH__: JSON.stringify(resolveGitHash()),
 	},
 });
 

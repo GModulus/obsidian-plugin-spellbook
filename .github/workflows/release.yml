@@ -47,7 +47,8 @@ jobs:
             gh release upload "$TAG" main.js manifest.json styles.css --clobber
           else
             gh release create "$TAG" main.js manifest.json styles.css \
-              --title "Spellbook $TAG"
+              --title "Spellbook $TAG" \
+              --notes "$(git log -1 --pretty=%B)"
           fi
 
       - uses: actions/attest-build-provenance@v2
