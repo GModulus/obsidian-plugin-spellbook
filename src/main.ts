@@ -78,7 +78,7 @@ export default class SpellbookPlugin extends Plugin {
 
 		this.addCommand({
 			id: "add-selection",
-			name: "Add selection or word under cursor to Spellbook and dictionary",
+			name: "Add selection or word under cursor to word list and dictionary",
 			editorCallback: (editor: Editor) => {
 				void this.addWordFromCandidate(this.getCandidateFromEditor(editor));
 			},
@@ -317,22 +317,27 @@ export default class SpellbookPlugin extends Plugin {
 			?? (this.app as unknown as { getVersion?: () => string })?.getVersion?.()
 			?? "unknown";
 
+		// os/process are typed through narrow local interfaces so the status
+		// summary stays type-safe without ambient @types/node declarations.
+		const osInfo = os as unknown as {
+			platform?: () => string;
+			arch?: () => string;
+			release?: () => string;
+			version?: () => string;
+		};
 		let platform = "unknown";
 		let arch = "unknown";
 		let osVersion = "unknown";
 		try {
-			platform = os.platform?.() ?? platform;
-			arch = os.arch?.() ?? arch;
-			osVersion = (os as unknown as { version?: () => string }).version?.()
-				?? os.release?.()
-				?? osVersion;
+			platform = osInfo.platform?.() ?? platform;
+			arch = osInfo.arch?.() ?? arch;
+			osVersion = osInfo.version?.() ?? osInfo.release?.() ?? osVersion;
 		} catch {
 			// Ignore OS lookup failures.
 		}
 
-		const versions = (typeof process !== "undefined" && process.versions)
-			? process.versions
-			: ({} as NodeJS.ProcessVersions);
+		const nodeProcess = (globalThis as { process?: { versions?: Record<string, string | undefined> } }).process;
+		const versions: Record<string, string | undefined> = nodeProcess?.versions ?? {};
 
 		this.cachedEnvInfo = {
 			obsidianVersion,
@@ -521,8 +526,8 @@ export default class SpellbookPlugin extends Plugin {
 		}
 		const firstToken = raw.split(/\s+/)[0] ?? "";
 		const candidate = firstToken
-			.replace(/^["'`(\\[\{<]+/, "")
-			.replace(/["'`)\]\}>.,;:!?]+$/, "");
+			.replace(/^["'`(\\[<]+/, "")
+			.replace(/["'`)\]>.,;:!?]+$/, "");
 		return candidate || null;
 	}
 

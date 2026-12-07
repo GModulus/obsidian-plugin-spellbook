@@ -1,22 +1,42 @@
-import * as path from "path";
-import { promises as fs } from "fs";
-import * as electron from "electron";
+import * as pathModule from "path";
+import { promises as fsModule } from "fs";
+import * as electronModule from "electron";
 
 interface DictionaryPathResult {
 	path: string | null;
 	error: string | null;
 }
 
-type ElectronCompat = typeof import("electron") & {
+// Node and Electron bindings are typed through narrow local interfaces so the
+// module works even when @types/node is absent from a consumer's toolchain.
+interface PathLike {
+	join(...pathSegments: string[]): string;
+}
+
+interface FsPromisesLike {
+	access(path: string): Promise<void>;
+}
+
+interface ElectronLike {
+	app?: {
+		getPath?: (name: "userData") => string;
+	};
 	remote?: {
 		app?: {
-			getPath?: (name: string) => string;
+			getPath?: (name: "userData") => string;
 		};
 	};
-	app?: {
-		getPath?: (name: string) => string;
-	};
-};
+}
+
+interface NodeProcessLike {
+	env: Record<string, string | undefined>;
+	platform: string;
+}
+
+const path = pathModule as unknown as PathLike;
+const fs = fsModule as unknown as FsPromisesLike;
+const electron = electronModule as unknown as ElectronLike;
+const nodeProcess = (globalThis as { process?: NodeProcessLike }).process;
 
 export async function resolveDictionaryPath(userDataPath: string | null): Promise<DictionaryPathResult> {
 	const candidates = buildDictionaryPathCandidates(userDataPath);
@@ -34,12 +54,11 @@ export async function resolveDictionaryPath(userDataPath: string | null): Promis
 
 export function resolveUserDataPath(): string | null {
 	try {
-		const electronCompat = electron as ElectronCompat;
-		if (electronCompat.app?.getPath) {
-			return electronCompat.app.getPath("userData");
+		if (electron.app?.getPath) {
+			return electron.app.getPath("userData");
 		}
-		if (electronCompat.remote?.app?.getPath) {
-			return electronCompat.remote.app.getPath("userData");
+		if (electron.remote?.app?.getPath) {
+			return electron.remote.app.getPath("userData");
 		}
 	} catch {
 		// Ignore Electron lookup failures.
@@ -50,27 +69,29 @@ export function resolveUserDataPath(): string | null {
 
 function buildDictionaryPathCandidates(userDataPath: string | null): string[] {
 	const candidates: string[] = [];
-	const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
-	const configHome = process.env.XDG_CONFIG_HOME ?? (home ? path.join(home, ".config") : "");
+	const env = nodeProcess?.env ?? {};
+	const platform = nodeProcess?.platform ?? "";
+	const home = env.HOME ?? env.USERPROFILE ?? "";
+	const configHome = env.XDG_CONFIG_HOME ?? (home ? path.join(home, ".config") : "");
 
 	if (userDataPath) {
 		candidates.push(path.join(userDataPath, "Custom Dictionary.txt"));
 	}
 
-	if (process.platform === "darwin") {
+	if (platform === "darwin") {
 		candidates.push(path.join(home, "Library", "Application Support", "obsidian", "Custom Dictionary.txt"));
 		candidates.push(path.join(home, "Library", "Application Support", "Obsidian", "Custom Dictionary.txt"));
 	}
 
-	if (process.platform === "win32") {
-		const appData = process.env.APPDATA ?? "";
+	if (platform === "win32") {
+		const appData = env.APPDATA ?? "";
 		if (appData) {
 			candidates.push(path.join(appData, "obsidian", "Custom Dictionary.txt"));
 			candidates.push(path.join(appData, "Obsidian", "Custom Dictionary.txt"));
 		}
 	}
 
-	if (process.platform === "linux") {
+	if (platform === "linux") {
 		if (configHome) {
 			candidates.push(path.join(configHome, "obsidian", "Custom Dictionary.txt"));
 			candidates.push(path.join(configHome, "Obsidian", "Custom Dictionary.txt"));
