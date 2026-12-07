@@ -1,6 +1,6 @@
 {
 	"author": "GModulus",
-	"description": "Keep your spell check dictionary in sync with a note in your vault. Add words from the editor, audit unused words, and sync automatically.",
+	"description": "Sync Obsidian's spell check dictionary with word lists in your vault. Add words from the editor, audit unused words, and prune them.",
 	"id": "spellbook",
 	"isDesktopOnly": true,
 	"minAppVersion": "1.11.0",
