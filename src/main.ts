@@ -336,7 +336,7 @@ export default class SpellbookPlugin extends Plugin {
 			// Ignore OS lookup failures.
 		}
 
-		const nodeProcess = (globalThis as { process?: { versions?: Record<string, string | undefined> } }).process;
+		const nodeProcess = (window as unknown as { process?: { versions?: Record<string, string | undefined> } }).process;
 		const versions: Record<string, string | undefined> = nodeProcess?.versions ?? {};
 
 		this.cachedEnvInfo = {

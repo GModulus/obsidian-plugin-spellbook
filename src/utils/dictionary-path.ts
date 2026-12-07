@@ -36,7 +36,9 @@ interface NodeProcessLike {
 const path = pathModule as unknown as PathLike;
 const fs = fsModule as unknown as FsPromisesLike;
 const electron = electronModule as unknown as ElectronLike;
-const nodeProcess = (globalThis as { process?: NodeProcessLike }).process;
+// Electron's renderer exposes Node's process on the window object; go through
+// window (not globalThis) so popout windows keep resolving the main context.
+const nodeProcess = (window as unknown as { process?: NodeProcessLike }).process;
 
 export async function resolveDictionaryPath(userDataPath: string | null): Promise<DictionaryPathResult> {
 	const candidates = buildDictionaryPathCandidates(userDataPath);
